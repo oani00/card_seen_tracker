@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Card Seen Tracker (MTG & Yu-Gi-Oh!)</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --card-bg: #1a1d24;
+      --accent: #3b82f6;
+      --accent-2: #8b5cf6;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 1.5rem;
+    }
+    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    .hint { color: var(--muted); font-size: 0.9rem; margin-bottom: 1rem; }
+    textarea {
+      width: 100%;
+      height: 120px;
+      background: var(--card-bg);
+      border: 1px solid #333;
+      color: var(--text);
+      padding: 0.75rem;
+      border-radius: 8px;
+      font-family: ui-monospace, monospace;
+      font-size: 0.8rem;
+      resize: vertical;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin: 1rem 0 1.5rem;
+      align-items: center;
+    }
+    button {
+      background: var(--accent);
+      color: white;
+      border: none;
+      padding: 0.6rem 1.1rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { filter: brightness(1.1); }
+    button.secondary { background: #334155; }
+    button.danger { background: #b91c1c; }
+    #stats {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    #grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 1rem;
+    }
+    .card {
+      background: var(--card-bg);
+      border-radius: 10px;
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.15s, opacity 0.3s;
+    }
+    .card:hover { transform: scale(1.03); }
+    .card.removing {
+      opacity: 0;
+      transform: scale(0.85);
+    }
+    .card img {
+      width: 100%;
+      display: block;
+      aspect-ratio: 5/7;
+      object-fit: cover;
+      background: #111;
+    }
+    .card .name {
+      padding: 0.4rem 0.5rem;
+      font-size: 0.75rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--muted);
+    }
+    .empty {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 3rem;
+      color: var(--muted);
+    }
+
+    /* Game toggle */
+    .game-toggle {
+      display: inline-flex;
+      background: var(--card-bg);
+      border-radius: 8px;
+      padding: 4px;
+      gap: 4px;
+      margin-bottom: 1rem;
+      border: 1px solid #333;
+    }
+    .game-toggle button {
+      background: transparent;
+      color: var(--muted);
+      padding: 0.4rem 1rem;
+      border-radius: 6px;
+      font-weight: 600;
+    }
+    .game-toggle button.active {
+      background: var(--accent);
+      color: white;
+    }
+    .game-toggle button.ygo.active {
+      background: var(--accent-2);
+    }
+
+    /* YGO cards are taller (Yu-Gi-Oh! card ratio is roughly 1:1.45) */
+    .mode-ygo #grid {
+      grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    }
+    .mode-ygo .card img {
+      aspect-ratio: 421 / 614;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>Card Seen Tracker</h1>
+  <p class="hint">
+    Supports <strong>Scryfall</strong> (MTG) and <strong>YGOPRODeck</strong> (Yu-Gi-Oh!).<br>
+    The page automatically loads your saved cards on refresh. JSON backups can also be pasted or imported.
+  </p>
+
+  <div class="game-toggle" id="gameToggle">
+    <button class="mtg active" onclick="setGame('mtg')">Magic</button>
+    <button class="ygo" onclick="setGame('ygo')">Yu-Gi-Oh!</button>
+  </div>
+
+  <textarea id="htmlInput" placeholder="Paste Scryfall HTML  or  JSON backup here..."></textarea>
+
+  <div class="controls">
+    <button onclick="importAndMerge()">Import &amp; Merge</button>
+    <button class="secondary" onclick="document.getElementById('jsonFile').click()">Import JSON file</button>
+    <input type="file" id="jsonFile" accept=".json,application/json" style="display:none" />
+    <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.9rem;color:var(--muted);cursor:pointer">
+      <input type="checkbox" id="replaceDb" />
+      Replace entire DB
+    </label>
+    <button class="secondary" onclick="renderUnseen()">Refresh view</button>
+    <button class="secondary" onclick="exportDb()">Export DB</button>
+    <button class="danger" onclick="clearAll()">Clear entire DB</button>
+    <span id="stats"></span>
+  </div>
+
+  <div id="grid"></div>
+
+  <script>
+    // ==================== Config ====================
+    const STORAGE_KEYS = {
+      mtg: 'mtg-seen-db-v2',
+      ygo: 'ygo-seen-db-v2'
+    };
+
+    let currentGame = localStorage.getItem('cst-game-mode') || 'mtg';
+    let db = {};   // { url: boolean }
+
+    // ==================== Storage ====================
+    function loadDb() {
+      const key = STORAGE_KEYS[currentGame];
+      try {
+        return JSON.parse(localStorage.getItem(key) || '{}');
+      } catch {
+        return {};
+      }
+    }
+
+    function saveDb() {
+      const key = STORAGE_KEYS[currentGame];
+      localStorage.setItem(key, JSON.stringify(db));
+    }
+
+    function isJsonBackup(text) {
+      try {
+        const obj = JSON.parse(text);
+        return typeof obj === 'object' && obj !== null && !Array.isArray(obj);
+      } catch {
+        return false;
+      }
+    }
+
+    function importJson(data, replace = false) {
+      if (typeof data !== 'object' || data === null) {
+        alert('Invalid JSON backup.');
+        return;
+      }
+
+      let added = 0;
+      let updated = 0;
+
+      if (replace) {
+        db = {};
+      }
+
+      for (const [url, seen] of Object.entries(data)) {
+        if (typeof seen !== 'boolean') continue;
+        if (!(url in db)) {
+          db[url] = seen;
+          added++;
+        } else if (db[url] !== seen) {
+          db[url] = seen;
+          updated++;
+        }
+      }
+
+      saveDb(db);
+      renderUnseen();
+      alert(`JSON import complete.\n${added} new cards\n${updated} status updates${replace ? '\n(DB was replaced)' : '\n(merged)'}`);
+    }
+
+    // ==================== Game switching ====================
+    function setGame(mode) {
+      currentGame = mode;
+      localStorage.setItem('cst-game-mode', mode);
+      document.querySelectorAll('#gameToggle button').forEach(b => b.classList.remove('active'));
+      document.querySelector(`#gameToggle button.${mode}`).classList.add('active');
+      document.body.classList.toggle('mode-ygo', mode === 'ygo');
+      db = loadDb();
+      renderUnseen();
+    }
+
+    // ==================== Parsers ====================
+    function extractMtgCards(html) {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(html, 'text/html');
+      const images = [...doc.querySelectorAll('img')];
+      const found = new Map();
+
+      for (const img of images) {
+        const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+        if (!src) continue;
+
+        const isScryfallCard =
+          /scryfall\.(io|com)/i.test(src) &&
+          (/\/(normal|large|small|png|border_crop|art_crop|grid|display|thumb)\//i.test(src) ||
+           /\/cards\//i.test(src));
+
+        if (!isScryfallCard) continue;
+
+        let url = src;
+        if (url.includes('/small/')) url = url.replace('/small/', '/normal/');
+        if (url.includes('/thumb/')) url = url.replace('/thumb/', '/normal/');
+
+        const name = img.getAttribute('alt') || img.getAttribute('title') || 'Unknown';
+        if (!found.has(url)) found.set(url, name);
+      }
+      return found;
+    }
+
+    function extractYgoCards(html) {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(html, 'text/html');
+      const images = [...doc.querySelectorAll('img')];
+      const found = new Map();
+
+      for (const img of images) {
+        const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+        if (!src) continue;
+
+        // Match YGOPRODeck small images
+        if (!/ygoprodeck\.com\/images\/cards_small\//i.test(src)) continue;
+
+        // Upgrade to full quality
+        const url = src.replace('/cards_small/', '/cards/');
+
+        const name = img.getAttribute('data-cardname')
+                    || img.getAttribute('alt')
+                    || img.getAttribute('title')
+                    || 'Unknown';
+        if (!found.has(url)) found.set(url, name);
+      }
+      return found;
+    }
+
+    function extractCards(html) {
+      if (currentGame === 'ygo') return extractYgoCards(html);
+      return extractMtgCards(html);
+    }
+
+    function gameLabel() {
+      return currentGame === 'ygo' ? 'YGOPRODeck' : 'Scryfall';
+    }
+
+    // ==================== Core actions ====================
+    function importAndMerge() {
+      const text = document.getElementById('htmlInput').value.trim();
+      if (!text) {
+        alert('Paste Scryfall HTML or a JSON backup first.');
+        return;
+      }
+
+      const replace = document.getElementById('replaceDb').checked;
+
+      // If the pasted content is a JSON backup → import it
+      if (isJsonBackup(text)) {
+        importJson(JSON.parse(text), replace);
+        document.getElementById('htmlInput').value = '';
+        return;
+      }
+
+      // Otherwise treat as Scryfall HTML (original behaviour)
+      const found = extractCards(text);
+      if (found.size === 0) {
+        alert('No Scryfall card images found and it is not valid JSON.');
+        return;
+      }
+
+      let added = 0;
+      for (const [url] of found) {
+        if (!(url in db)) {
+          db[url] = false;
+          added++;
+        }
+      }
+
+      saveDb(db);
+      document.getElementById('htmlInput').value = '';
+      renderUnseen();
+      alert(`HTML import done!\n${found.size} cards found\n${added} new cards added`);
+    }
+
+    function markSeen(url, el) {
+      db[url] = true;
+      saveDb(db);
+      el.classList.add('removing');
+      setTimeout(() => {
+        el.remove();
+        updateStats();
+      }, 280);
+    }
+
+    function renderUnseen() {
+      const grid = document.getElementById('grid');
+      grid.innerHTML = '';
+
+      const unseen = Object.entries(db)
+        .filter(([_, seen]) => seen === false)
+        .map(([url]) => url);
+
+      updateStats();
+
+      if (unseen.length === 0) {
+        grid.innerHTML = `<div class="empty">
+          No unseen cards left.<br>
+          Import new ones by pasting ${gameLabel()} HTML above.
+        </div>`;
+        return;
+      }
+
+      for (const url of unseen) {
+        const el = document.createElement('div');
+        el.className = 'card';
+        const displayName = db[url + '_name'] || url.split('/').pop().slice(0, 20) + '…';
+
+        // For YGO we often have nicer names stored; fallback to URL snippet
+        let name = displayName;
+        // Try to recover name from URL if we don't have it stored
+        if (name.endsWith('…') && currentGame === 'ygo') {
+          // nothing better available
+        }
+
+        el.innerHTML = `
+          <img src="${url}" alt="card" loading="lazy" />
+          <div class="name">${name}</div>
+        `;
+        el.addEventListener('click', () => markSeen(url, el));
+        grid.appendChild(el);
+      }
+    }
+
+    function updateStats() {
+      const total = Object.keys(db).length;
+      const seenCount = Object.values(db).filter(v => v === true).length;
+      const remaining = total - seenCount;
+      const label = currentGame === 'ygo' ? 'YGO' : 'MTG';
+      document.getElementById('stats').textContent =
+        `[${label}] ${remaining} remaining • ${seenCount} seen • ${total} total`;
+    }
+
+    function exportDb() {
+      const data = JSON.stringify(db, null, 2);
+      const blob = new Blob([data], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `seen-db-${currentGame}.json`;
+      a.click();
+    }
+
+    function clearAll() {
+      if (!confirm('Delete the entire database? This cannot be undone.')) return;
+      db = {};
+      saveDb(db);
+      renderUnseen();
+    }
+
+    // ==================== Init ====================
+    setGame(currentGame); // loads correct DB and renders
+
+    // Optional: drag & drop HTML file
+    document.getElementById('htmlInput').addEventListener('dragover', e => e.preventDefault());
+    document.getElementById('htmlInput').addEventListener('drop', e => {
+      e.preventDefault();
+      const file = e.dataTransfer.files[0];
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          document.getElementById('htmlInput').value = reader.result;
+        };
+        reader.readAsText(file);
+      }
+    });
+
+    document.getElementById('jsonFile').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = JSON.parse(reader.result);
+          const replace = document.getElementById('replaceDb').checked;
+          importJson(data, replace);
+        } catch {
+          alert('Could not parse the selected file as JSON.');
+        }
+        e.target.value = ''; // allow re-selecting the same file
+      };
+      reader.readAsText(file);
+    });
+  </script>
+</body>
+</html>
